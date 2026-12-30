@@ -1611,7 +1611,7 @@ const pay=c=>{ if(S.money<c) return false; S.money-=c; return true; };
 
 const toolBtns=TOOLS.map((t,i)=>button("tools",()=>{
   if(i<=S.owned) S.tool=i;
-  else if(i===S.owned+1 && pay(t.cost)){ S.owned=S.tool=i; toast("Neues Werkzeug: "+t.name+" – nur Bewegung putzt."); }
+  else if(i===S.owned+1 && pay(t.cost)){ S.owned=S.tool=i; sendBuy(i,-1,0,t.cost); toast("Neues Werkzeug: "+t.name+" – nur Bewegung putzt."); }
 }));
 // neben jedes Werkzeug kommt ein eigener Ausbau-Knopf
 const toolUps=toolBtns.map((b,i)=>{
@@ -1620,7 +1620,7 @@ const toolUps=toolBtns.map((b,i)=>{
   b.replaceWith(row); row.append(b,box);
   return [0,1].map(k=>{
     const u=document.createElement("button"); u.className="tup"; u.title=["Kraft","Radius"][k];
-    u.onclick=()=>{ if(i<=S.owned && upsOf(i)[k]<toolMax() && pay(toolUpCost(i,k))){ const a=[...upsOf(i)]; a[k]++; S.up[i]=a; jingle([660,880],.07,"triangle"); updateUI(); save(); } };
+    u.onclick=()=>{ const cost=toolUpCost(i,k); if(i<=S.owned && upsOf(i)[k]<toolMax() && pay(cost)){ const a=[...upsOf(i)]; a[k]++; S.up[i]=a; sendBuy(i,k,a[k],cost); jingle([660,880],.07,"triangle"); updateUI(); save(); } };
     box.appendChild(u); return u;
   });
 });
@@ -2039,20 +2039,45 @@ function hostStart(){
         S.players[id]={...old,name:String(m.name).slice(0,16)||"Spieler",n:Math.max(you,m.n),p:0,on:true};
         let money=m.sh?(S.coop.share||0)+m.money-m.synced:m.money;
         if(S.coop.shared){ const add=Math.max(-S.money,m.sh?m.money-m.synced:m.money); S.money+=add; net.money=S.money; send({t:"money",d:add},c); money=S.money; }
-        recount(); c.send({t:"welcome",mode:S.mode,shared:S.coop.shared,money:Math.max(0,money),you,list:S.players}); status(); toast("👥 "+S.players[id].name+" ist da!");
+        if(S.coop.shared){ mergeTools(m.tools); send({t:"tools",...toolState()},c); }
+        recount(); c.send({t:"welcome",tools:toolState(),mode:S.mode,shared:S.coop.shared,money:Math.max(0,money),you,list:S.players}); status(); toast("👥 "+S.players[id].name+" ist da!");
       } else if(id) onData(m,c,id);
     });
     c.on("close",()=>{ if(id&&net.conns.get(id)===c){ net.conns.delete(id); S.players[id].on=false; toast(S.players[id].name+" ist gegangen."); status(); } });
   });
 }
+/* ----- Geteiltes Geld = geteilte Werkzeuge und Werkzeug-Ausbauten ----- */
+const sharing=()=>!!(S.coop&&S.coop.shared);
+const toolState=()=>({owned:S.owned,up:S.up});
+function mergeTools(o){   // es zählt immer der höhere Stand, nichts geht verloren
+  if(!o) return;
+  S.owned=Math.max(S.owned,Math.min(TOOLS.length-1,o.owned|0));
+  for(const i in o.up||{}){ const a=upsOf(i), b=o.up[i];
+    S.up[i]=[0,1,2].map(k=>Math.min(toolMax(),Math.max(a[k]|0,b[k]|0))); }
+  updateUI();
+}
+// k = -1: Werkzeug i gekauft, sonst Ausbau k von Werkzeug i auf Stufe l
+function sendBuy(i,k,l,cost){ if(sharing()) send({t:"buy",i,k,l,cost}); }
+function onBuy(m,c){
+  if(!sharing()) return;
+  const have=m.k<0 ? S.owned>=m.i : upsOf(m.i)[m.k]>=m.l;
+  if(have){ if(isHost()) S.money+=m.cost; return; }   // zwei kauften gleichzeitig: Geld zurück
+  if(m.k<0) mergeTools({owned:m.i});
+  else { const a=[...upsOf(m.i)]; a[m.k]=m.l; mergeTools({up:{[m.i]:a}}); }
+  toast("👥 Mitspieler hat "+TOOLS[m.i].name+(m.k<0?" gekauft":" verbessert"));
+  if(isHost()) send(m,c);
+  save();
+}
 function onData(m,c,id){
   if(m.t==="st"){ const v=S.players[id]; v.n=Math.max(v.n,m.n); v.p=m.p; v.g=+m.g||0; v.e=+m.e||0; v.r=+m.r||0; if(m.name) v.name=String(m.name).slice(0,16); recount(); send({t:"players",list:S.players}); coopText(); }
   else if(m.t==="players"){ S.players=m.list; recount(); coopText(); }
   else if(m.t==="money"){ netTick(); S.money=Math.max(0,S.money+m.d); net.money=S.money; if(isHost()) send(m,c); else S.synced=S.money; }
+  else if(m.t==="buy") onBuy(m,c);
+  else if(m.t==="tools"){ if(sharing()){ mergeTools(m); if(isHost()) send({t:"tools",...toolState()}); save(); } }
   else if(m.t==="cfg"){
     S.coop.shared=m.shared;
     if(m.shared){ send({t:"money",d:S.money}); S.money+=m.money; } else S.money=m.money;
-    net.money=S.synced=S.money; toast(m.shared?"💰 Geld wird jetzt geteilt":"💰 Jeder hat jetzt eigenes Geld");
+    net.money=S.synced=S.money; if(m.shared){ mergeTools(m.tools); send({t:"tools",...toolState()}); } toast(m.shared?"💰 Geld wird jetzt geteilt":"💰 Jeder hat jetzt eigenes Geld");
   }
 }
 function connect(code,name){
@@ -2063,7 +2088,7 @@ function connect(code,name){
     const c=net.conn=p.connect(PREFIX+code,{reliable:true});
     c.on("open",()=>{
       const d=saveKey===GUEST+code&&started?S:null; net.sent=d?d.money:0;
-      c.send({t:"hello",pid:PID,name:playerName.trim()||name,have:!!d,n:d?mine():0,money:net.sent,synced:d?d.synced||0:0,sh:d?d.coop.shared:false});
+      c.send({t:"hello",pid:PID,name:playerName.trim()||name,have:!!d,n:d?mine():0,money:net.sent,synced:d?d.synced||0:0,sh:d?d.coop.shared:false,tools:d?toolState():null});
     });
     c.on("data",m=>{
       if(m.t==="full"){ toast("Diese Welt ist voll (6 Spieler)."); netStop(); return; }
@@ -2075,6 +2100,7 @@ function connect(code,name){
         saveKey=GUEST+code; setup(d); play();
       }
       S.money=Math.max(0,m.money+(fresh_?0:S.money-net.sent)); S.coop.shared=m.shared; S.players=m.list;
+      if(m.shared) mergeTools(m.tools);
       net.money=S.money; S.synced=m.money; net.ready=true; recount(); status(); save(); toast("👥 Mit dem Host verbunden");
     });
     c.on("close",()=>{ if(net.conn===c){ save(); toast("Host offline. Du spielst normal weiter."); retry(); } });
@@ -2098,7 +2124,7 @@ function netTick(){
 $("coopSet").onchange=()=>{
   netTick(); S.coop.shared=$("coopSet").value==="1";
   if(!S.coop.shared){ S.money=S.coop.share=S.money/(net.conns.size+1); }
-  send({t:"cfg",shared:S.coop.shared,money:S.money}); net.money=S.money; save(); updateUI();
+  send({t:"cfg",shared:S.coop.shared,money:S.money,tools:toolState()}); net.money=S.money; save(); updateUI();
 };
 function guestCodes(){ try{ return Object.keys(localStorage).filter(k=>k.startsWith(GUEST)).map(k=>k.slice(GUEST.length)); }catch(e){ return []; } }
 function guestRows(list){
