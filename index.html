@@ -321,7 +321,9 @@ const saveG=()=>{ try{ localStorage.setItem(G_KEY,JSON.stringify(G)); }catch(e){
 const upsOf = i => S.up[i]||[0,0,0];          // [Kraft, Radius, Geschwindigkeit]
 const toolLevel = i => Math.min(toolMax(), ...upsOf(i).slice(0,2));
 const toolStats = (i=S.tool) => { const [p,r]=upsOf(i), t=TOOLS[i]; return Object.assign({},t,{r:t.r*.5*(1+.06*r), str:t.str*(1+.12*p)}); };
-const toolUpCost = (i,k) => Math.round(Math.max(20,TOOLS[i].cost*.15)*Math.pow(1.6,upsOf(i)[k]));
+// die ersten Werkzeuge sind beim Ausbau stark vergünstigt, ab dem Gartenschlauch gilt der volle Preis
+const toolUpCost = (i,k) => { const early=i<9;
+  return Math.round(Math.max(5,TOOLS[i].cost*.15*(early?.3+.7*i/9:1))*Math.pow(early?1.4:1.6,upsOf(i)[k])); };
 const capacity   = (l=S.gear.bucket) => Math.round(50*Math.pow(1.6,l));
 const price      = (l=S.gear.value)  => 0.10*Math.pow(1.25,l);
 const beyond     = n => Math.log10(Math.max(1,n/1000));
@@ -410,7 +412,7 @@ function drawClean(rand){
   const g=c.createLinearGradient(0,100,0,380);
   g.addColorStop(0,"rgba(255,255,255,.45)"); g.addColorStop(.45,"rgba(255,255,255,.05)");
   g.addColorStop(.55,"rgba(255,255,255,.2)"); g.addColorStop(1,"rgba(0,0,0,.45)");
-  c.fillStyle=g; c.fill(); c.lineWidth=5; c.strokeStyle="rgba(0,0,0,.55)"; c.stroke();
+  c.fillStyle=g; c.fill();   // ohne dunklen Rand, sonst Streifen an den 3D-Kanten
   if(S.rarity){ // Metallic-Glanzstreifen
     const m=c.createLinearGradient(80,100,830,380);
     for(let i=0;i<=10;i++) m.addColorStop(i/10, i%2?"rgba(255,255,255,.55)":"rgba(0,0,0,.12)");
@@ -461,6 +463,13 @@ function paintTop(color){
     if(q.slope && q.a[1]<=belt+25 && q.b[1]<=belt+25){ c.fillStyle="#27445c"; c.fillRect(q.u,q.y+35,q.l+1,ROW-70); }   // Front-/Heckscheibe
   }
 }
+// Lack über die Kanten hinaus verlängern, damit in 3D nichts Dunkles vom Hintergrund durchscheint
+const padded=mk(W,CH);
+function padPaint(){
+  const c=padded.getContext("2d"); c.clearRect(0,0,W,CH);
+  for(const r of [8,6,4,2]) for(const [x,y] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) c.drawImage(clean,x*r,y*r);
+  c.drawImage(clean,0,0);
+}
 function drawDirt(rand){
   const c=dirtTex.getContext("2d"); c.globalCompositeOperation="source-over"; c.clearRect(0,0,W,CH);
   c.fillStyle="rgba(92,70,48,.88)"; c.fillRect(0,0,W,CH);
@@ -471,7 +480,7 @@ function drawDirt(rand){
   for(let i=0;i<60;i++){ const x=rand()*W,y=100+rand()*260; c.lineWidth=2+rand()*4; c.beginPath(); c.moveTo(x,y); c.lineTo(x+rand()*6-3,y+20+rand()*55); c.stroke(); }
   for(let i=0;i<240;i++) blob(rand()*W,TOPY+rand()*(CH-TOPY),15+rand()*55,["rgba(150,68,24,.95)","rgba(94,40,20,.95)","rgba(120,100,70,.8)"][rand()*3|0]);
   for(let i=0;i<4500;i++) circle(c,rand()*W,TOPY+rand()*(CH-TOPY),.6+rand()*2.8,["#3a2416","#c0702f","#21170f","#a58a62"][rand()*4|0]);
-  c.globalCompositeOperation="destination-in"; c.drawImage(clean,0,0);
+  c.globalCompositeOperation="destination-in"; c.drawImage(padded,0,0);
   c.globalCompositeOperation="source-over";
 }
 
@@ -502,7 +511,7 @@ const dirtFactor=i=>!byHand||!kind[i]||S.tool>=15 ? 1 : DIRT[kind[i]-1].tools.in
 const bodyCache={};
 function loadCar(savedGrid){
   const rand=rng(carSeed(S.car));
-  drawClean(rand); paintTop(S.rarity?RARE[S.rarity].color:bodyColor); drawDirt(rand);
+  drawClean(rand); paintTop(S.rarity?RARE[S.rarity].color:bodyColor); padPaint(); drawDirt(rand);
   const a=clean.getContext("2d").getImageData(0,0,W,CH).data;
   cells=0; left=0; dirt0=0; let sideCells=0;
   const saved = savedGrid ? atob(savedGrid) : null;
@@ -1272,7 +1281,7 @@ const screenScale=()=>H/(2*Math.tan(camera.fov*Math.PI/360)*cam.dist)/100;
 function updateTexture(now){
   if(dirtChanged) renderDirt();
   const c=texCtx;
-  c.fillStyle="#26272b"; c.fillRect(0,0,W,CH); c.drawImage(clean,0,0);
+  c.fillStyle="#26272b"; c.fillRect(0,0,W,CH); c.drawImage(padded,0,0);
   c.textAlign="center"; c.textBaseline="middle"; c.font="28px system-ui"; c.fillStyle="#fff";
   finds.forEach((f,n)=>{ if(!S.found.includes(n)) c.fillText(FINDS[f.k][0],f.x,f.y); });
   c.drawImage(dirtLayer,0,0);
