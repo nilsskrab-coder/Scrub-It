@@ -497,7 +497,7 @@ function checkFinds(){
     const [sx,sy]=project(f.x,f.y);
     floats.push({x:sx,y:sy-20,t:ico+" "+name+"! +"+fmtMoney(bonus),life:2.6,c:"#ffe45c",s:30});
     const side=1;
-    burst(new T.Vector3((f.x-450)/100,(446-f.y)/100,side*1.45),new T.Vector3(0,0,side),40,["#ffe45c","#ffffff","#ffb300"],true);
+    burst(new T.Vector3((f.x-450)/100,(446-f.y)/100,side*1.45),new T.Vector3(0,0,side),40,["#ffe45c","#ffffff","#ffb300"],true,true);
     jingle([1047,1319,1568,2093],.07,"square");
   });
 }
@@ -1336,11 +1336,50 @@ const dust=new T.Group(); scene.add(dust);
 const chip=new T.BoxGeometry(.05,.03,.05), dustMats={};
 const matOf=c=>dustMats[c]||(dustMats[c]=new T.MeshBasicMaterial({color:c}));
 function clearDust(){ dust.children.slice().forEach(m=>dust.remove(m)); }
-function burst(at,nm,n,colors,water){
-  for(let i=0;i<n*2 && dust.children.length<80*O.particles;i++){
+/* Rost rutscht am Auto herunter: Kollision mit der Autoform (Seitenumriss mal Breite, plus Räder) */
+const hulls={};
+function hull(){
+  if(hulls[model.name]) return hulls[model.name];
+  const pts=model.pts.map(q=>[W-q[0],q[1]]), top=Math.min(...pts.map(q=>q[1])), belt=Math.max(...model.win.flat().map(q=>q[1]));
+  return hulls[model.name]={pts,top,belt,taper:/LKW|Bus/.test(model.name)?.05:.2};
+}
+function collideCar(m,dt){
+  const u=m.userData, q=m.position, v=u.v, h=hull(), r=.04;
+  const x=(q.x-car.position.x)*100+450, y=446-q.y*100;
+  let inside=false, d=1e9, ex=0, ey=0;
+  for(let i=0;i<h.pts.length;i++){
+    const a=h.pts[i], b=h.pts[(i+1)%h.pts.length], dx=b[0]-a[0], dy=b[1]-a[1];
+    if((a[1]>y)!==(b[1]>y) && x<a[0]+(y-a[1])/dy*dx) inside=!inside;
+    const f=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy||1))), px=a[0]+f*dx, py=a[1]+f*dy, l=Math.hypot(x-px,y-py);
+    if(l<d){ d=l; ex=px; ey=py; }
+  }
+  const sd=inside?-d:d, side=q.z<0?-1:1, az=Math.abs(q.z);
+  const t=Math.max(0,Math.min(1,(h.belt-y)/(h.belt-h.top||1))), e=1-Math.min(1,d/34);
+  let half=1.4*(1-h.taper*t)*(1-.14*e*e), over=sd<r*100;
+  const wr=model.wr||74;
+  if(model.wheels.some(wx=>Math.hypot(x-(W-wx),y-(446-wr))<wr)){ half=1.56; over=true; }
+  if(!over) return false;
+  const inSide=half+r-az;
+  if(inSide<=0){   // knapp neben der Seitenwand: am Blech halten
+    if(inSide>-.25){ v.z-=side*9*dt; v.z*=Math.max(0,1-4*dt); v.y=Math.max(v.y,-1.1); return true; }
+    return false;
+  }
+  const inEdge=(r*100-sd)/100;
+  if(inSide<inEdge || d<1e-6){ q.z=side*(half+r); if(v.z*side<0) v.z=0; v.y=Math.max(v.y,-1.1); v.x*=Math.max(0,1-3*dt); }
+  else {   // Dach, Haube, Scheiben: auf die Oberfläche setzen und entlangrutschen
+    const s=inside?-1:1, nx=s*(x-ex)/d, ny=-s*(y-ey)/d;
+    q.x+=nx*inEdge; q.y+=ny*inEdge;
+    const vn=v.x*nx+v.y*ny; if(vn<0){ v.x-=nx*vn; v.y-=ny*vn; }
+    v.multiplyScalar(Math.max(0,1-1.5*dt));
+    if(ny>.6) v.z+=side*3.5*dt;   // von flachen Flächen seitlich herunterrollen
+  }
+  return true;
+}
+function burst(at,nm,n,colors,water,sparkle){
+  for(let i=0;i<(sparkle?n*2:n) && dust.children.length<(sparkle?80:32)*O.particles;i++){   // wenig Rost, sonst Wasserfall
     const m=new T.Mesh(chip,matOf(colors[Math.random()*colors.length|0]));
-    m.position.copy(at).addScaledVector(nm,.06); const k=.6+Math.random()*1.2;
-    m.userData={v:nm.clone().multiplyScalar(k).add(new T.Vector3(Math.random()-.5,Math.random()*1.2,Math.random()-.5)),s:.5+Math.random(),water,rest:0};
+    m.position.copy(at).addScaledVector(nm,.06); const k=sparkle?.6+Math.random()*1.2:.1+Math.random()*.35, j=sparkle?1:.55;
+    m.userData={slide:!sparkle,age:0,life:.4+Math.random()*1.2,v:nm.clone().multiplyScalar(k).add(new T.Vector3((Math.random()-.5)*j,Math.random()*1.2*j,(Math.random()-.5)*j)),s:.5+Math.random(),water,rest:0};
     m.scale.setScalar(m.userData.s); dust.add(m);
   }
 }
@@ -1349,6 +1388,9 @@ function updateDust(dt){
     const u=m.userData;
     if(!u.rest){
       u.v.y-=9*dt; m.position.addScaledVector(u.v,dt); m.rotation.x+=dt*7; m.rotation.z+=dt*5;
+      if(u.slide){ if(phase==="play") collideCar(m,dt);
+        const gone=((u.age+=dt)-u.life)/.3;   // verschwindet unterwegs oder liegend, meist bevor er unten ist
+        if(gone>0){ if(gone>=1) dust.remove(m); else m.scale.setScalar(u.s*(1-gone)); } }
       const q=m.position, floor=Math.abs(q.x)<4.7 && Math.abs(Math.abs(q.z)-1.3)<.5 ? 0 : -.34;   // Hebebühne oder Boden
       if(q.y<=floor){ q.y=floor+.015; m.rotation.set(0,m.rotation.y,0); u.rest=.001; if(u.water) dust.remove(m); }
     } else { u.rest+=dt; if(u.rest>1.4) m.scale.setScalar(u.s*Math.max(0,1-(u.rest-1.4)*2)); if(u.rest>1.9) dust.remove(m); }
@@ -1519,7 +1561,7 @@ function helperDirt(b,pos,nm,dt){
   b.fx-=dt; b.num+=dt;
   if(b.fx<=0){ b.fx=.09;
     const d=DIRT[kind[b.cell]-1], colors=d?["rgb("+d.c.join(",")+")"]:["#c0601f","#8a3d17","#6d4a2c","#d98a3d"];
-    if(dust.children.length<60*O.particles) burst(pos,nm,O.particles,colors,false);      // Rest bleibt für dein Werkzeug frei
+    if(dust.children.length<22*O.particles) burst(pos,nm,O.particles,colors,false);      // Rest bleibt für dein Werkzeug frei
   }
   if(b.num>=1.1){
     if(O.numbers && b.grams>0){ const v=pos.clone().project(camera);
